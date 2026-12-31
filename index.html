@@ -569,6 +569,112 @@ function tendril(seed){
   return taperTube(new Curl(), 90, .065, .014, 5);
 }
 
+// ---------------- a little music box, written for this page ----------------
+// The tune is made up here and synthesised in the browser, so there is no audio file to load.
+const Music=(()=>{
+  const SR=32000, BEAT=60/104;
+  const STEP={C:0,D:2,E:4,F:5,G:7,A:9,B:11};
+  const hz=s=>{ const [,k,sharp,o]=/^([A-G])(#?)(\d)$/.exec(s); return 440*2**((STEP[k]+(sharp?1:0)+12*(+o+1)-69)/12); };
+  // a waltz: each bar is the melody (note:beats) and the chord that rolls under it
+  const BARS=[
+    ['D5:1 G5:1 B5:1','G'], ['D6:2 F#5:1','Bm'], ['E5:1 G5:1 C6:1','C'], ['B5:3','G'],
+    ['C6:1 E6:1 C6:1','Am'], ['B5:2 G5:1','Em'], ['A5:1 G5:1 E5:1','C'], ['D5:1 F#5:1 A5:1','D'],
+    ['E6:1.5 D6:.5 C6:1','C'], ['D6:2 B5:1','G'], ['C6:1.5 B5:.5 A5:1','Am'], ['B5:2 G5:1','Em'],
+    ['A5:1 C6:1 E6:1','C'], ['D6:2 B5:1','G'], ['A5:1 F#5:1 A5:1','D'], ['G5:3','G'],
+  ];
+  const ROLL={G:'G3 D4 G4 B4 G4 D4', Bm:'B3 F#4 B4 D5 B4 F#4', C:'C4 G4 C5 E5 C5 G4',
+    Am:'A3 E4 A4 C5 A4 E4', Em:'E3 B3 E4 G4 E4 B3', D:'D3 A3 D4 F#4 D4 A3'};
+  const notes=[];   // [time, pitch, loudness, left..right]
+  BARS.forEach(([tune,chord],b)=>{
+    let t=b*3*BEAT;
+    for(const tok of tune.split(' ')){ const [name,len]=tok.split(':'); notes.push([t,hz(name),.8,.12]); t+=len*BEAT; }
+    ROLL[chord].split(' ').forEach((name,i)=>notes.push([(b*3+i/2)*BEAT, hz(name), i?.16:.32, i?(i%2?.4:-.4):-.15]));
+  });
+
+  // one plucked steel tine: a clear note, a faint twin a hair sharp (shimmer) and a quick bright ping
+  function tine(L,R,at,f,vol,pan){
+    const tau=.62*(523/f)**.35, start=Math.round(at*SR), size=L.length, attack=SR*.003;
+    const gl=vol*Math.cos((pan+1)*Math.PI/4), gr=vol*Math.sin((pan+1)*Math.PI/4);
+    for(const [ratio,gain,ring] of [[1,1,1],[1.0022,.28,.8],[2,.13,.45],[3,.045,.3],[5.4,.09,.06]]){
+      const w=2*Math.PI*f*ratio/SR, cw=Math.cos(w), sw=Math.sin(w), k=Math.exp(-1/(tau*ring*SR)), len=Math.ceil(tau*ring*7*SR);
+      let s=0, c=1, a=gain;
+      for(let i=0;i<len;i++){
+        const v=a*s*(i<attack?i/attack:1), j=(start+i)%size;   // long tails wrap round, so the loop has no seam
+        L[j]+=v*gl; R[j]+=v*gr;
+        const next=s*cw+c*sw; c=c*cw-s*sw; s=next; a*=k;
+      }
+    }
+  }
+
+  // the whole tune is drawn a few notes at a time, so the flower never stutters
+  const size=Math.round(BARS.length*3*BEAT*SR), left=new Float32Array(size), right=new Float32Array(size);
+  let done=0, ready=false, seed=7;
+  const rnd=()=>(seed=seed*48271%2147483647)/2147483647;
+  function work(ms){
+    const until=performance.now()+ms;
+    while(done<notes.length){
+      const [t,f,v,pan]=notes[done++];
+      tine(left,right,Math.max(0,t+(rnd()-.5)*.012),f,v*(.92+.16*rnd()),pan);   // a touch uneven, like a real comb
+      if(performance.now()>until) break;
+    }
+    if(done===notes.length&&!ready){
+      let peak=0; for(let i=0;i<size;i++) peak=Math.max(peak,Math.abs(left[i]),Math.abs(right[i]));
+      for(let i=0;i<size;i++){ left[i]*=.6/peak; right[i]*=.6/peak; }
+      ready=true;
+    }
+    return ready;
+  }
+  const prepare=()=>{ if(!work(8)) setTimeout(prepare,16); };
+
+  let ac, out, song, bell, want=false;
+  function open(){
+    if(ac) return true;
+    const AC=window.AudioContext||window.webkitAudioContext; if(!AC) return false;
+    try{ if(navigator.audioSession) navigator.audioSession.type='playback'; }catch(e){}   // iPhone: play even with the ringer switch on silent
+    ac=new AC(); out=ac.createGain(); out.connect(ac.destination);
+    // a small room around the box
+    const len=Math.round(ac.sampleRate*1.6), ir=ac.createBuffer(2,len,ac.sampleRate);
+    for(let c=0;c<2;c++){ const d=ir.getChannelData(c); for(let i=0;i<len;i++) d[i]=(Math.random()*2-1)*(1-i/len)**3; }
+    const room=ac.createConvolver(), wet=ac.createGain(); room.buffer=ir; wet.gain.value=.3;
+    out.connect(room); room.connect(wet); wet.connect(ac.destination);
+    return true;
+  }
+  function play(l,r,loop){
+    const buf=ac.createBuffer(2,l.length,SR); buf.getChannelData(0).set(l); buf.getChannelData(1).set(r);
+    const src=ac.createBufferSource(), vol=ac.createGain(); src.buffer=buf; src.loop=loop;
+    src.connect(vol); vol.connect(out); src.start();
+    return {src,vol};
+  }
+  // the sparkle: when the colour pops, and again when the crown lands
+  function chime(){
+    if(!want) return;
+    if(!bell){
+      bell=[new Float32Array(SR*5), new Float32Array(SR*5)];
+      ['G5','B5','D6','G6'].forEach((name,i)=>tine(bell[0],bell[1],i*.065,hz(name),.16,i/3-.5));
+    }
+    play(bell[0],bell[1],false);
+  }
+  function stop(){
+    want=false; if(!song) return;
+    const {src,vol}=song; song=null;
+    vol.gain.setValueAtTime(1,ac.currentTime); vol.gain.linearRampToValueAtTime(0,ac.currentTime+.6); src.stop(ac.currentTime+.65);
+  }
+  function start(){   // must be called from a tap, or the browser keeps it silent
+    stop();
+    if(!open()) return;
+    want=true; ac.resume().catch(()=>{});
+    work(1e9);
+    song=play(left,right,true);
+    chime();
+  }
+  // some phones only wake the sound on the next tap, or after you come back to the page
+  const wake=()=>{ if(want&&ac.state!=='running') ac.resume().catch(()=>{}); };
+  for(const type of ['touchend','pointerup','click','keydown']) addEventListener(type,wake,{capture:true,passive:true});
+  document.addEventListener('visibilitychange',()=>{ if(!ac) return; if(document.hidden) ac.suspend().catch(()=>{}); else wake(); });
+
+  return {prepare,start,stop,chime, peek:()=>({ac,out,song,bell,ready,left,right,SR,notes,BEAT})};
+})();
+
 // ============================ the scene ============================
 const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
 let renderer;
@@ -895,7 +1001,7 @@ function wearEnd(u){
   crown.position.set(Math.sin(u*2.6)*1.4*air, from+(rest-from)*k+(bob+hop)*k-sq*S*.045, 0);
   crown.rotation.set(tilt+.35*air, -1.7*air+(still?0:Math.sin(clock*.8)*.09*k), Math.sin(u*2.2)*.15*air);
 
-  if(on&&!landed){ landed=true; popBurst(V(0,rest+2,8)); }
+  if(on&&!landed){ landed=true; popBurst(V(0,rest+2,8)); Music.chime(); }
   hint.hidden=v<1.1;
 }
 
@@ -934,7 +1040,7 @@ function reset(){
   twinkles.forEach(s=>s.visible=false);
   who.visible=head.visible=false; landed=false; air.forEach(m=>m.visible=false); burst.forEach(b=>b.life=9);
   tie.scale.setScalar(1);
-  go('sketch');
+  Music.stop(); go('sketch');
 }
 function rayAt(x,y){ const r=new THREE.Raycaster(); r.setFromCamera(new THREE.Vector2(x/innerWidth*2-1,1-y/innerHeight*2),camera); return r; }
 // a fat invisible ring so the crown is easy to tap
@@ -944,7 +1050,7 @@ function tapped(x,y){
   if(phase==='sketch'){
     const ray=rayAt(x,y).ray; ray.at(-ray.origin.z/ray.direction.z, U.uO.value);
     document.body.classList.add('colored'); air.forEach(m=>m.visible=true);
-    popBurst(V(0,flowers[0].g.position.y,4)); go('color');
+    popBurst(V(0,flowers[0].g.position.y,4)); go('color'); Music.start();
   } else if(phase==='idle'){
     if(rayAt(x,y).intersectObject(hit).length) go('wear');
   }
@@ -1048,6 +1154,7 @@ function frame(dt){
 }
 
 reset();
+Music.prepare();
 for(let i=0;i<240;i++) simulate(i/60);
 let last=performance.now(), acc=0;
 renderer.setAnimationLoop(now=>{
